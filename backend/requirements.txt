@@ -1,0 +1,40 @@
+# Backend Python dependencies
+# Phase 1: Infrastructure, DB, PDF Upload
+
+# Web framework
+fastapi>=0.111.0
+uvicorn[standard]>=0.29.0
+
+# Database
+sqlalchemy[asyncio]>=2.0.30
+asyncpg>=0.29.0
+alembic>=1.13.0
+
+# PDF processing
+pymupdf>=1.24.0
+
+# Config & validation
+pydantic>=2.7.0
+pydantic-settings>=2.2.0
+
+# File upload
+python-multipart>=0.0.9
+aiofiles>=23.2.1
+
+# Env management
+python-dotenv>=1.0.0
+
+# Logging
+structlog>=24.1.0
+
+# ── Phase 2+ (install now, use later) ─────────────────────────────────────────
+
+# LLM
+google-generativeai>=0.7.0
+
+# Embeddings & RAG
+faiss-cpu>=1.8.0
+langchain-text-splitters>=0.2.0
+
+# LangGraph (Phase 8)
+# langgraph>=0.1.0
