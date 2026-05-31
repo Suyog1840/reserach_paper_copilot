@@ -62,7 +62,7 @@ def get_pdf_parser() -> PDFParser:
 
 async def get_metadata_extractor(
     db: AsyncSession = Depends(get_db),
-) -> MetadataExtractorService:
+) -> "MetadataExtractorService":
     from app.services.metadata_extractor import MetadataExtractorService
     return MetadataExtractorService(db)
 

@@ -117,3 +117,19 @@ class PaperStatusResponse(BaseModel):
 
 class MessageResponse(BaseModel):
     message: str
+
+
+# ── ArXiv Discovery & Import ──────────────────────────────────────────────────
+
+class ArxivDiscoveredPaper(BaseModel):
+    arxiv_id: str
+    title: str
+    summary: str
+    authors: list[str]
+    year: Optional[int] = None
+    pdf_url: str
+
+
+class ArxivImportPayload(BaseModel):
+    papers: list[ArxivDiscoveredPaper]
+

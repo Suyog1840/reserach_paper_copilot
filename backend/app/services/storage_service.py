@@ -59,6 +59,33 @@ class StorageService:
         )
         return rel_path, abs_path
 
+    async def save_content(
+        self, content: bytes, project_id: str, filename_hint: str = "paper.pdf"
+    ) -> tuple[str, Path]:
+        """
+        Persist raw bytes (e.g. downloaded from arXiv) to disk.
+
+        Returns:
+            (relative_path, absolute_path)
+        """
+        project_dir = self.base_path / project_id
+        project_dir.mkdir(parents=True, exist_ok=True)
+
+        file_id = uuid.uuid4().hex
+        suffix = Path(filename_hint).suffix or ".pdf"
+        filename = f"{file_id}{suffix}"
+        abs_path = project_dir / filename
+        rel_path = f"{project_id}/{filename}"
+
+        abs_path.write_bytes(content)
+
+        logger.info(
+            "file_saved_from_bytes",
+            relative_path=rel_path,
+            size_bytes=len(content),
+        )
+        return rel_path, abs_path
+
     def get_absolute_path(self, relative_path: str) -> Path:
         """Resolve a stored relative path back to an absolute filesystem path."""
         return self.base_path / relative_path

@@ -14,6 +14,7 @@ import type {
   ProjectListItem,
   GapAnalysis,
   LiteratureReview,
+  ArxivDiscoveredPaper,
 } from "@/types";
 
 const API_BASE =
@@ -127,6 +128,18 @@ export const papersApi = {
 
   delete: (projectId: string, paperId: string): Promise<void> =>
     request(`/projects/${projectId}/papers/${paperId}`, { method: "DELETE" }),
+
+  discover: (projectId: string, topic: string): Promise<ArxivDiscoveredPaper[]> =>
+    request(`/projects/${projectId}/papers/discover?topic=${encodeURIComponent(topic)}`),
+
+  importArxiv: (
+    projectId: string,
+    papers: ArxivDiscoveredPaper[],
+  ): Promise<Paper[]> =>
+    request(`/projects/${projectId}/papers/import-arxiv`, {
+      method: "POST",
+      body: JSON.stringify({ papers }),
+    }),
 };
 
 // ── Analysis & Synthesis ──────────────────────────────────────────────────────

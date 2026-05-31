@@ -111,3 +111,13 @@ export interface LiteratureReview {
   sections: ReviewSection[];
   generated_at: string;
 }
+
+export interface ArxivDiscoveredPaper {
+  arxiv_id: string;
+  title: string;
+  summary: string;
+  authors: string[];
+  year: number | null;
+  pdf_url: string;
+}
+

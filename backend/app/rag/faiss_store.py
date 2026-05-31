@@ -9,6 +9,8 @@ from __future__ import annotations
 import json
 import os
 import uuid
+from typing import Any
+
 import faiss
 import numpy as np
 
@@ -140,8 +142,8 @@ class FAISSStore:
         # Rebuild
         self.index = faiss.IndexFlatIP(self.dimension)
         if keep_vectors:
+            # Vectors were already normalized when originally added — do NOT re-normalize
             embs_np = np.array(keep_vectors, dtype=np.float32)
-            faiss.normalize_L2(embs_np)
             self.index.add(embs_np)
         self.mapping = keep_mapping
         self.save()

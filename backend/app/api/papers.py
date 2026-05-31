@@ -16,6 +16,8 @@ from __future__ import annotations
 import uuid
 from pathlib import Path
 
+from app.database.models import Paper
+
 from fastapi import APIRouter, BackgroundTasks, Depends, File, HTTPException, UploadFile, status
 
 from app.api.deps import (
@@ -27,7 +29,13 @@ from app.api.deps import (
 )
 from app.core.logging import get_logger
 from app.database.connection import AsyncSessionLocal
-from app.database.schemas import PaperDetailResponse, PaperResponse, PaperStatusResponse
+from app.database.schemas import (
+    ArxivDiscoveredPaper,
+    ArxivImportPayload,
+    PaperDetailResponse,
+    PaperResponse,
+    PaperStatusResponse,
+)
 from app.repositories.paper_repository import PaperRepository
 from app.repositories.project_repository import ProjectRepository
 from app.services.metadata_extractor import MetadataExtractorService
@@ -153,6 +161,103 @@ async def _extract_and_store_text(paper_id: uuid.UUID, pdf_abs_path: str) -> Non
                 pass  # Best-effort status update
 
 
+async def _download_and_process_arxiv_paper(
+    project_id: uuid.UUID,
+    paper_id: uuid.UUID,
+    pdf_url: str,
+    title: str,
+    authors: list[str],
+    year: int | None,
+) -> None:
+    """
+    Background task: download PDF from arXiv, save to disk, and parse/index.
+    """
+    from app.services.pdf_parser import PDFParser
+    from app.services.metadata_extractor import MetadataExtractorService
+    import httpx
+
+    async with AsyncSessionLocal() as db:
+        repo = PaperRepository(db)
+        try:
+            paper = await repo.get_by_id(paper_id)
+            if not paper:
+                logger.warning("arxiv_download_paper_not_found", paper_id=str(paper_id))
+                return
+
+            await repo.update_fields(paper, status="processing")
+
+            # Re-fetch fresh state
+            paper = await repo.get_by_id(paper_id)
+            if not paper:
+                return
+
+            # Download PDF from arXiv
+            logger.info("arxiv_downloading_pdf", paper_id=str(paper_id), pdf_url=pdf_url)
+            async with httpx.AsyncClient() as client:
+                response = await client.get(pdf_url, follow_redirects=True, timeout=30.0)
+                if response.status_code != 200:
+                    raise Exception(f"Failed to download PDF: HTTP {response.status_code}")
+                pdf_content = response.content
+
+            # Save content using StorageService
+            storage = StorageService()
+            rel_path, abs_path = await storage.save_content(
+                pdf_content, str(project_id), f"{paper_id}.pdf"
+            )
+
+            # Update DB with path and known metadata
+            await repo.update_fields(
+                paper,
+                pdf_path=rel_path,
+                title=title,
+                authors=authors,
+                year=year,
+            )
+
+            # Re-fetch for text parsing
+            paper = await repo.get_by_id(paper_id)
+            if not paper:
+                return
+
+            parser = PDFParser()
+            raw_text = parser.extract_text(Path(abs_path))
+            await repo.update_fields(paper, raw_text=raw_text)
+
+            # Trigger Metadata Extraction
+            paper = await repo.get_by_id(paper_id)
+            if paper:
+                extractor = MetadataExtractorService(db)
+                await extractor.extract_and_save(paper)
+
+            # Trigger Chunking and Indexing
+            paper = await repo.get_by_id(paper_id)
+            if paper:
+                await _chunk_and_index_paper(paper, db)
+
+            # Trigger Summary Generation
+            paper = await repo.get_by_id(paper_id)
+            if paper:
+                from app.services.summary_generator import SummaryGeneratorService
+                summarizer = SummaryGeneratorService(db)
+                await summarizer.generate_and_save(paper)
+
+            # Mark ready
+            paper = await repo.get_by_id(paper_id)
+            if paper:
+                await repo.update_fields(paper, status="ready")
+
+            logger.info("arxiv_download_and_process_complete", paper_id=str(paper_id))
+
+        except Exception as exc:
+            logger.error("arxiv_download_and_process_failed", paper_id=str(paper_id), error=str(exc))
+            try:
+                paper = await repo.get_by_id(paper_id)
+                if paper:
+                    await repo.update_fields(paper, status="failed")
+            except Exception:
+                pass
+
+
 # ── Helpers ────────────────────────────────────────────────────────────────────
 
 
@@ -236,6 +341,76 @@ async def list_papers(
 
     papers = await paper_repo.list_by_project(project_id)
     return [_paper_to_response(p) for p in papers]
+
+
+# ── ArXiv Discovery Routes ───────────────────────────────────────────────────
+
+@router.get(
+    "/discover",
+    response_model=list[ArxivDiscoveredPaper],
+    summary="Search arXiv for papers on a given topic",
+)
+async def discover_papers(
+    project_id: uuid.UUID,
+    topic: str,
+    project_repo: ProjectRepository = Depends(get_project_repo),
+) -> list[ArxivDiscoveredPaper]:
+    # Verify project exists
+    project = await project_repo.get_by_id(project_id)
+    if not project:
+        raise HTTPException(status_code=404, detail=f"Project '{project_id}' not found")
+
+    from app.services.arxiv_service import ArxivService
+    papers = await ArxivService.search_papers(topic, max_results=30)
+    return [ArxivDiscoveredPaper(**p) for p in papers]
+
+
+@router.post(
+    "/import-arxiv",
+    response_model=list[PaperResponse],
+    status_code=status.HTTP_201_CREATED,
+    summary="Batch import selected arXiv papers and download/process them in the background",
+)
+async def import_arxiv_papers(
+    project_id: uuid.UUID,
+    payload: ArxivImportPayload,
+    background_tasks: BackgroundTasks,
+    project_repo: ProjectRepository = Depends(get_project_repo),
+    paper_repo: PaperRepository = Depends(get_paper_repo),
+) -> list[PaperResponse]:
+    # Verify project exists
+    project = await project_repo.get_by_id(project_id)
+    if not project:
+        raise HTTPException(status_code=404, detail=f"Project '{project_id}' not found")
+
+    if not payload.papers:
+        raise HTTPException(status_code=400, detail="No papers selected for import")
+
+    created_papers = []
+    for p in payload.papers:
+        # Create paper DB record first with placeholder pdf_path
+        placeholder_path = f"pending/{uuid.uuid4().hex}.pdf"
+        paper = await paper_repo.create(project_id=project_id, pdf_path=placeholder_path)
+        
+        # Enqueue downloading & processing background task
+        background_tasks.add_task(
+            _download_and_process_arxiv_paper,
+            project_id,
+            paper.id,
+            p.pdf_url,
+            p.title,
+            p.authors,
+            p.year
+        )
+        
+        # Modify response properties to match what is being imported
+        paper_res = _paper_to_response(paper)
+        paper_res.title = p.title
+        paper_res.authors = p.authors
+        paper_res.year = p.year
+        created_papers.append(paper_res)
+
+    return created_papers
 
 
 @router.get(
@@ -363,4 +538,5 @@ async def extract_metadata(
         metadata=updated_paper.paper_metadata,
         summary=updated_paper.summary,
     )
+
 

@@ -24,8 +24,8 @@ import { useProjectStore } from "@/stores/useProjectStore";
 import { usePaperStore } from "@/stores/usePaperStore";
 import { UploadDropzone } from "@/components/papers/UploadDropzone";
 import { PapersTable } from "@/components/papers/PapersTable";
-import { analysisApi } from "@/lib/api";
-import type { GapAnalysis, LiteratureReview } from "@/types";
+import { analysisApi, papersApi } from "@/lib/api";
+import type { GapAnalysis, LiteratureReview, ArxivDiscoveredPaper } from "@/types";
 
 export default function ProjectDetailPage() {
   const params = useParams<{ id: string }>();
@@ -35,7 +35,7 @@ export default function ProjectDetailPage() {
   const [showUpload, setShowUpload] = useState(true);
 
   // Tab State
-  const [activeWorkspaceTab, setActiveWorkspaceTab] = useState<"papers" | "chat" | "gaps" | "review">("papers");
+  const [activeWorkspaceTab, setActiveWorkspaceTab] = useState<"papers" | "discover" | "chat" | "gaps" | "review">("papers");
 
   // Chat State
   const [chatMessages, setChatMessages] = useState<Array<{ sender: "user" | "ai"; text: string }>>([
@@ -57,7 +57,22 @@ export default function ProjectDetailPage() {
   const [reviewLoading, setReviewLoading] = useState(false);
   const [copySuccess, setCopySuccess] = useState(false);
 
+  // Discovery State
+  const [discoverTopic, setDiscoverTopic] = useState("");
+  const [candidatePapers, setCandidatePapers] = useState<ArxivDiscoveredPaper[]>([]);
+  const [activePapers, setActivePapers] = useState<ArxivDiscoveredPaper[]>([]);
+  const [discoveryLoading, setDiscoveryLoading] = useState(false);
+  const [importingLoading, setImportingLoading] = useState(false);
+  const [nextCandidateIndex, setNextCandidateIndex] = useState(10);
+  const [expandedPaperIdx, setExpandedPaperIdx] = useState<number | null>(null);
+
   const projectId = params.id;
+
+  useEffect(() => {
+    if (activeProject?.topic && !discoverTopic) {
+      setDiscoverTopic(activeProject.topic);
+    }
+  }, [activeProject, discoverTopic]);
 
   useEffect(() => {
     fetchProject(projectId);
@@ -194,6 +209,59 @@ export default function ProjectDetailPage() {
     navigator.clipboard.writeText(`# ${reviewData.title}\n\n${plainText}`);
     setCopySuccess(true);
     setTimeout(() => setCopySuccess(false), 2000);
+  };
+
+  const searchArxiv = async (topicToSearch: string) => {
+    const q = topicToSearch.trim();
+    if (!q) return;
+    try {
+      setDiscoveryLoading(true);
+      const results = await papersApi.discover(projectId, q);
+      setCandidatePapers(results);
+      setActivePapers(results.slice(0, 10));
+      setNextCandidateIndex(10);
+    } catch (err: any) {
+      alert(`Failed to search arXiv: ${err.message || "Unknown error"}`);
+    } finally {
+      setDiscoveryLoading(false);
+    }
+  };
+
+  const handleSwapPaper = (idx: number) => {
+    if (candidatePapers.length <= activePapers.length) {
+      alert("No additional candidate papers found to swap with. Try searching for a broader topic.");
+      return;
+    }
+    // Ensure nextCandidateIndex stays in range (skip indices < activePapers.length if needed)
+    let nextIdx = nextCandidateIndex;
+    if (nextIdx < activePapers.length) nextIdx = activePapers.length;
+    if (nextIdx >= candidatePapers.length) {
+      alert("All alternate candidates have already been used.");
+      return;
+    }
+    const paperToSwapIn = candidatePapers[nextIdx];
+    
+    setActivePapers((prev) => {
+      const updated = [...prev];
+      updated[idx] = paperToSwapIn;
+      return updated;
+    });
+
+    setNextCandidateIndex(nextIdx + 1);
+  };
+
+  const handleImportDiscovery = async () => {
+    if (activePapers.length === 0) return;
+    try {
+      setImportingLoading(true);
+      await papersApi.importArxiv(projectId, activePapers);
+      await fetchPapers(projectId);
+      setActiveWorkspaceTab("papers");
+    } catch (err: any) {
+      alert(`Failed to import papers: ${err.message || "Unknown error"}`);
+    } finally {
+      setImportingLoading(false);
+    }
   };
 
   if (isLoading) {
@@ -335,6 +403,7 @@ export default function ProjectDetailPage() {
       >
         {[
           { id: "papers", label: "Papers", icon: FileText },
+          { id: "discover", label: "Auto Discovery", icon: Sparkles },
           { id: "chat", label: "Workspace Chat", icon: MessageSquare },
           { id: "gaps", label: "Research Gaps", icon: Compass },
           { id: "review", label: "Literature Review", icon: BookOpen },
@@ -348,6 +417,9 @@ export default function ProjectDetailPage() {
                 setActiveWorkspaceTab(tab.id as any);
                 if (tab.id === "gaps") fetchGaps();
                 if (tab.id === "review") fetchReview();
+                if (tab.id === "discover" && activePapers.length === 0 && (project?.topic || project?.title)) {
+                  searchArxiv(project.topic || project.title);
+                }
               }}
               style={{
                 display: "flex",
@@ -821,6 +893,219 @@ export default function ProjectDetailPage() {
                   ))}
                 </div>
               </div>
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* 5. AUTO DISCOVERY WORKSPACE */}
+      {activeWorkspaceTab === "discover" && (
+        <div style={{ display: "flex", flexDirection: "column", gap: 24 }}>
+          {/* Search Card */}
+          <div className="card" style={{ padding: "24px 32px" }}>
+            <h2 className="font-display" style={{ fontSize: 18, fontWeight: 700, color: "var(--text-primary)", marginBottom: 8 }}>
+              arXiv Auto Discovery
+            </h2>
+            <p style={{ fontSize: 13, color: "var(--text-secondary)", marginBottom: 20 }}>
+              Search the arXiv repository to automatically discover, compare, and ingest relevant papers for your research topic.
+            </p>
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                searchArxiv(discoverTopic);
+              }}
+              style={{ display: "flex", gap: 12 }}
+            >
+              <input
+                className="input"
+                type="text"
+                placeholder="Enter a topic or keywords (e.g. transformer models for climate forecasting)..."
+                value={discoverTopic}
+                onChange={(e) => setDiscoverTopic(e.target.value)}
+                disabled={discoveryLoading || importingLoading}
+                style={{ flex: 1, background: "#ffffff" }}
+              />
+              <button
+                className="btn-primary"
+                type="submit"
+                disabled={discoveryLoading || importingLoading || !discoverTopic.trim()}
+                style={{ display: "flex", alignItems: "center", gap: 8, padding: "0 24px", height: "40px" }}
+              >
+                {discoveryLoading ? (
+                  <Loader2 size={16} style={{ animation: "spin 1s linear infinite" }} />
+                ) : (
+                  <Compass size={16} />
+                )}
+                Search arXiv
+              </button>
+            </form>
+          </div>
+
+          {/* Results List */}
+          {discoveryLoading ? (
+            <div className="card" style={{ padding: "80px 24px", textAlign: "center" }}>
+              <Loader2 size={36} color="var(--accent)" style={{ animation: "spin 1s linear infinite", margin: "0 auto 16px" }} />
+              <h3 style={{ fontSize: 16, fontWeight: 700, color: "var(--text-primary)", marginBottom: 8 }}>
+                Querying arXiv Repository...
+              </h3>
+              <p style={{ fontSize: 14, color: "var(--text-secondary)" }}>
+                Fetching the most relevant research papers matching your query.
+              </p>
+            </div>
+          ) : activePapers.length > 0 ? (
+            <div style={{ display: "flex", flexDirection: "column", gap: 20 }}>
+              {/* Header Action Bar */}
+              <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between" }}>
+                <span style={{ fontSize: 13, color: "var(--text-secondary)", fontWeight: 500 }}>
+                  Found {candidatePapers.length} papers. Displaying 10 selected candidates.
+                </span>
+                <button
+                  className="btn-primary"
+                  onClick={handleImportDiscovery}
+                  disabled={importingLoading}
+                  style={{ display: "flex", alignItems: "center", gap: 8 }}
+                >
+                  {importingLoading ? (
+                    <Loader2 size={15} style={{ animation: "spin 1s linear infinite" }} />
+                  ) : (
+                    <Upload size={15} />
+                  )}
+                  {importingLoading ? "Ingesting Papers..." : "Ingest Selected Papers"}
+                </button>
+              </div>
+
+              {/* Papers Grid */}
+              <div style={{ display: "flex", flexDirection: "column", gap: 14 }}>
+                {activePapers.map((paper, idx) => {
+                  const isExpanded = expandedPaperIdx === idx;
+                  return (
+                    <div
+                      key={idx}
+                      className="card"
+                      style={{
+                        padding: "20px 24px",
+                        position: "relative",
+                        border: "1px solid var(--border)",
+                        background: "var(--bg-card)",
+                        borderRadius: 12,
+                        transition: "box-shadow 0.15s ease",
+                      }}
+                    >
+                      {/* Top Row: Title, Year, Action */}
+                      <div style={{ display: "flex", justifyContent: "space-between", gap: 16, alignItems: "flex-start" }}>
+                        <div style={{ flex: 1 }}>
+                          <h3
+                            style={{
+                              fontSize: 15,
+                              fontWeight: 700,
+                              color: "var(--text-primary)",
+                              lineHeight: 1.4,
+                              cursor: "pointer",
+                            }}
+                            onClick={() => setExpandedPaperIdx(isExpanded ? null : idx)}
+                          >
+                            {idx + 1}. {paper.title}
+                          </h3>
+                          <p style={{ fontSize: 12, color: "var(--text-muted)", marginTop: 6 }}>
+                            {paper.authors.join(", ")} {paper.year ? `• ${paper.year}` : ""}
+                          </p>
+                        </div>
+
+                        {/* Control buttons */}
+                        <div style={{ display: "flex", gap: 8, flexShrink: 0 }}>
+                          <button
+                            className="btn-ghost"
+                            onClick={() => handleSwapPaper(idx)}
+                            style={{
+                              fontSize: 12,
+                              padding: "6px 12px",
+                              display: "flex",
+                              alignItems: "center",
+                              gap: 6,
+                              borderColor: "var(--border)",
+                              borderRadius: 8,
+                            }}
+                            title="Swap this paper with another search result"
+                          >
+                            <RefreshCw size={13} />
+                            Swap Paper
+                          </button>
+                          <button
+                            className="btn-ghost"
+                            onClick={() => setExpandedPaperIdx(isExpanded ? null : idx)}
+                            style={{ padding: "6px 10px", borderRadius: 8 }}
+                          >
+                            {isExpanded ? <ChevronUp size={14} /> : <ChevronDown size={14} />}
+                          </button>
+                        </div>
+                      </div>
+
+                      {/* Abstract / Summary */}
+                      {isExpanded ? (
+                        <div
+                          style={{
+                            marginTop: 14,
+                            paddingTop: 14,
+                            borderTop: "1px solid var(--border)",
+                            fontSize: 13,
+                            color: "var(--text-secondary)",
+                            lineHeight: 1.6,
+                          }}
+                        >
+                          <strong style={{ color: "var(--text-primary)" }}>Abstract:</strong> {paper.summary}
+                        </div>
+                      ) : (
+                        <div
+                          onClick={() => setExpandedPaperIdx(idx)}
+                          style={{
+                            marginTop: 10,
+                            fontSize: 13,
+                            color: "var(--text-muted)",
+                            lineHeight: 1.5,
+                            cursor: "pointer",
+                            overflow: "hidden",
+                            textOverflow: "ellipsis",
+                            display: "-webkit-box",
+                            WebkitLineClamp: 2,
+                            WebkitBoxOrient: "vertical",
+                          }}
+                        >
+                          {paper.summary}
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          ) : (
+            <div
+              className="card"
+              style={{
+                padding: "60px 24px",
+                textAlign: "center",
+              }}
+            >
+              <div
+                style={{
+                  width: 56,
+                  height: 56,
+                  background: "var(--accent-muted)",
+                  borderRadius: 14,
+                  display: "flex",
+                  alignItems: "center",
+                  justifyContent: "center",
+                  margin: "0 auto 16px",
+                }}
+              >
+                <Compass size={24} color="var(--accent)" />
+              </div>
+              <h3 style={{ fontSize: 16, fontWeight: 700, color: "var(--text-primary)", marginBottom: 8 }}>
+                No Papers Discovered Yet
+              </h3>
+              <p style={{ fontSize: 13, color: "var(--text-secondary)", maxWidth: 380, margin: "0 auto" }}>
+                Enter your research topic in the search bar above to fetch and rotate papers from arXiv automatically.
+              </p>
             </div>
           )}
         </div>
